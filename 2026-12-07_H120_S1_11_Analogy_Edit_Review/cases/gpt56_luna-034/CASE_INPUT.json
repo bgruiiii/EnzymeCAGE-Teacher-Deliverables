@@ -1,0 +1,252 @@
+{
+  "scope": "Selected original structured fields; not the complete provider prompt",
+  "case_id": "BIOPATH150_034",
+  "model": "gpt-5.6-luna",
+  "input_name": "3-(3-Hydroxyphenyl)propanoate",
+  "route_name": "3-phenylpropanoate and 3-(3-hydroxyphenyl)propanoate degradation to 2-hydroxypentadienoate",
+  "oxygen_condition": null,
+  "mode": "analogy_edit",
+  "task_id": "T_1f2808d4bbbd275d64e0",
+  "current": {
+    "atom_ids": [
+      "S_O_1",
+      "S_C_1",
+      "S_O_2",
+      "S_C_2",
+      "S_C_3",
+      "S_C_4",
+      "S_C_5",
+      "S_C_6",
+      "S_C_7",
+      "S_C_8",
+      "S_O_3",
+      "S_C_9"
+    ]
+  },
+  "analogy_edit": {
+    "evidence_id": "E_db6a3b6f9854a5c94dc6",
+    "edit_protocol_version": "v43-editproto-2",
+    "edit_rules": [
+      "edits_must_reference_existing_atom_ids",
+      "existing_atoms_must_not_vanish",
+      "element_of_existing_atom_ids_must_not_change",
+      "bond_order_changes_must_use_change_bond_order_with_explicit_from_and_to",
+      "form_bond_rejects_bonds_that_already_exist",
+      "add_atom_requires_unique_new_atom_id_matching_element",
+      "edits_execute_in_list_order_on_the_current_molecule",
+      "referenced_evidence_id_must_equal_donor_evidence_id",
+      "abstain_is_a_valid_answer"
+    ],
+    "current_molecode": "graph TB\n    %% Original molecule name: S\n    subgraph S[\"S\"]\n        S_O_1[O]\n        S_C_1[C]\n        S_O_2[OH]\n        S_C_2[CH2]\n        S_C_3[CH2]\n        S_C_4[C]\n        S_C_5[CH]\n        S_C_6[CH]\n        S_C_7[CH]\n        S_C_8[C]\n        S_O_3[OH]\n        S_C_9[CH]\n\n        S_O_1 === S_C_1\n        S_C_1 --- S_O_2\n        S_C_1 --- S_C_2\n        S_C_2 --- S_C_3\n        S_C_3 --- S_C_4\n        S_C_4 === S_C_5\n        S_C_5 --- S_C_6\n        S_C_6 === S_C_7\n        S_C_7 --- S_C_8\n        S_C_8 --- S_O_3\n        S_C_8 === S_C_9\n        S_C_9 --- S_C_4\n    end",
+    "current_atom_ids": [
+      "S_O_1",
+      "S_C_1",
+      "S_O_2",
+      "S_C_2",
+      "S_C_3",
+      "S_C_4",
+      "S_C_5",
+      "S_C_6",
+      "S_C_7",
+      "S_C_8",
+      "S_O_3",
+      "S_C_9"
+    ],
+    "transform": {
+      "added_atoms": {},
+      "added_bonds": [],
+      "bond_changes": [],
+      "charge_changed_maps": [],
+      "h_gain_maps": [],
+      "h_loss_maps": [
+        "1"
+      ],
+      "removed_atoms": {},
+      "retained_atoms": {
+        "1": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 3,
+          "h_rhs": 2
+        },
+        "2": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 0,
+          "h_rhs": 0
+        },
+        "3": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 1,
+          "h_rhs": 1
+        },
+        "4": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 1,
+          "h_rhs": 1
+        },
+        "5": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 1,
+          "h_rhs": 1
+        },
+        "6": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 0,
+          "h_rhs": 0
+        },
+        "7": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "C",
+          "h_lhs": 1,
+          "h_rhs": 1
+        },
+        "8": {
+          "charge_lhs": 0,
+          "charge_rhs": 0,
+          "element": "O",
+          "h_lhs": 1,
+          "h_rhs": 1
+        }
+      }
+    },
+    "applicability": {
+      "n_supporting_donors": 1,
+      "schema_version": "v43-applicability-3",
+      "status": "applicable",
+      "target_expectation": "O=C(O)C[CH]c1cccc(O)c1",
+      "unverified_conditions": []
+    },
+    "alternatives_considered": [
+      {
+        "evidence_id": "E_d270f8bfcdadfcc05216",
+        "fallback_reason": "applicability_failed",
+        "reject_reasons": [
+          "insufficient_hydrogen"
+        ],
+        "status": "inapplicable"
+      },
+      {
+        "evidence_id": "E_89ec2cdb80f9d436c76a",
+        "fallback_reason": "applicability_unknown",
+        "reject_reasons": [
+          "transform_no_change"
+        ],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_a33d6290fb06ff9d5bb0",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_37059eaa46150f88ab98",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_b9744dc8b711d382c8e1",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_ae29b78208d6202bcfa1",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_9f192b64f3f004d6c30d",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_b5c18b56f78ca66eebbf",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_3b9e9ad7bd9761b08229",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_d0863b8bdef348d1d603",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_a022b0d81530f892bf91",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_56941d0e348fd376ff04",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_55a6533ae5e29062f5a2",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      },
+      {
+        "evidence_id": "E_a1bfa6316942ca770217",
+        "fallback_reason": "no_mapping",
+        "reject_reasons": [],
+        "status": "unavailable"
+      }
+    ],
+    "selected_donor": {
+      "alignment": {
+        "alignment": {
+          "0": 4,
+          "1": 5,
+          "2": 6,
+          "3": 7,
+          "4": 8,
+          "5": 9,
+          "6": 10,
+          "7": 11
+        },
+        "n_aligned": 8,
+        "n_equivalent_alignments": 1,
+        "strategy": "full_donor_substructure"
+      },
+      "alignment_strategy": "full_donor_substructure",
+      "center_atoms": [
+        1
+      ],
+      "find_channels": [
+        "product_producing"
+      ],
+      "index": "analog_corpus_templates",
+      "line_no": 288,
+      "mapped_lhs": "[CH3:1][c:2]1[cH:3][cH:4][cH:5][c:6]([OH:8])[cH:7]1",
+      "mapped_rhs": "O[CH2:1][c:2]1[cH:3][cH:4][cH:5][c:6]([OH:8])[cH:7]1",
+      "mapping_quality": "mapped_unverified",
+      "product_smiles": "OCc1cccc(O)c1"
+    }
+  }
+}
