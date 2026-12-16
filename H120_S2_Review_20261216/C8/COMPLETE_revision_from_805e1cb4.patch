@@ -1,0 +1,850 @@
+diff --git a/src/schemas/evidence.py b/src/schemas/evidence.py
+index 00064d3..d01a1e4 100644
+--- a/src/schemas/evidence.py
++++ b/src/schemas/evidence.py
+@@ -219,7 +219,10 @@ class TraitEvidence(BaseModel):
+     """单条 F1-F15 性状的确定性证据（只注释、不参与硬筛或排序、不声称直接目标降解）"""
+     trait_id: Literal["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"]
+     trait_value: Optional[Any] = None
+-    trait_evidence_class: Literal["OBSERVED", "PREDICTED", "MISSING", "IDENTITY_ONLY", "CONFLICT"]
++    # S2FULL (黄老师 12-14): METADATA_LABEL_ONLY = field-name-only trait (e.g. "temperature growth"),
++    # no measured numeric/semantic value. More conservative than OBSERVED (forces null value);
++    # added as a minimal documented extension, NOT a loosening of existing validation.
++    trait_evidence_class: Literal["OBSERVED", "PREDICTED", "MISSING", "IDENTITY_ONLY", "CONFLICT", "METADATA_LABEL_ONLY"]
+     trait_resolution: Literal["EXACT_STRAIN", "SPECIES", "REPRESENTATIVE_STRAIN", "IDENTITY_ONLY", "UNRESOLVED"]
+     trait_source: Optional[str] = None
+     source_record_id: Optional[str] = None
+diff --git a/src/tools/answer_v2_exporter.py b/src/tools/answer_v2_exporter.py
+index 795d595..68b76c6 100644
+--- a/src/tools/answer_v2_exporter.py
++++ b/src/tools/answer_v2_exporter.py
+@@ -252,6 +252,33 @@ def _build_traits_block(
+     for tid in F_TRAITS:
+         schema_key = F_ID_TO_SCHEMA_KEY[tid]
+         ev = traits_map.get(tid)
++        if ev is not None and ev.trait_evidence_class == "METADATA_LABEL_ONLY":
++            # S2FULL (黄老师 12-14): field-name-only trait -> metadata_label_only, NOT measured.
++            # Schema-compatible: value=null, confidence=unknown; raw_text carries the labels +
++            # explicit non-measured mark; evidence registered with machine-readable claim_scope.
++            labels = ""
++            for w in (ev.trait_warning or []):
++                if isinstance(w, str) and w.startswith("metadata_labels:"):
++                    labels = w[len("metadata_labels:"):]
++            raw_note = (labels + " " if labels else "") + "[metadata_label_only: field name only, NOT a measured value]"
++            evid_id = registry.add(
++                source_type="DATABASE_DIRECT",
++                database=ev.trait_source or "MetaTraits (C8_METATRAITS_LOOKUP_INDEX)",
++                record_id=ev.source_record_id,
++                locator=f"tool={ev.source_tool};resolution={ev.trait_resolution};class=metadata_label_only",
++                claim_scope=f"{org_profile_id} {schema_key} (metadata_label_only; not measured)",
++                confidence="unknown",
++            )
++            uncertainties.append(
++                f"{org_profile_id} {schema_key}: metadata_label_only (field name only, no measured value); not displayed as measured."
++            )
++            traits_out[schema_key] = {
++                "value": None,
++                "raw_text": raw_note,
++                "evidence_id": evid_id,
++                "confidence": "unknown",
++            }
++            continue
+         if ev is None or ev.trait_evidence_class == "MISSING" or ev.trait_value is None:
+             raw_note = None
+             if ev is not None and ev.trait_evidence_class == "IDENTITY_ONLY":
+@@ -314,6 +341,29 @@ def _build_traits_block(
+     return traits_out, first_trait_evid
+ 
+ 
++def _display_name_compat(chemicals: List[Dict[str, Any]], kind: str = "substrate") -> Tuple[List[Dict[str, Any]], List[str]]:
++    """R2 §5: follow the exporter's existing _split_reaction_smiles deterministic rule.
++    A chemical with null/empty name but a known SMILES uses that SMILES as the display
++    identifier (name unknown flagged); original null is preserved in the sealed S1 source.
++    No name AND no SMILES -> typed unknown placeholder per original contract. No fabricated
++    chemical names, no SMILES modification."""
++    out: List[Dict[str, Any]] = []
++    unknown: List[str] = []
++    for c in chemicals or []:
++        c = dict(c)
++        name = c.get("name")
++        smi = c.get("smiles")
++        if (name is None or str(name).strip() == ""):
++            if smi and str(smi).strip():
++                c["name"] = str(smi).strip()
++                unknown.append(str(smi).strip())
++            else:
++                c["name"] = "unknown_substrate" if kind == "substrate" else "unknown_product"
++                unknown.append("<no_name_no_smiles>")
++        out.append(c)
++    return out, unknown
++
++
+ def _split_reaction_smiles(rxn_smiles: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+     """将 reactant1.reactant2>>product1.product2 拆为 schema chemical 列表。"""
+     if ">>" in rxn_smiles:
+@@ -496,8 +546,12 @@ def export_route_steps_to_answer_v2(
+         rt_id = raw_step.get("reaction_task_id")
+ 
+         if raw_step.get("substrates") and raw_step.get("products"):
+-            substrates = raw_step["substrates"]
+-            products = raw_step["products"]
++            substrates, _sub_name_unknown = _display_name_compat(raw_step["substrates"], "substrate")
++            products, _prod_name_unknown = _display_name_compat(raw_step["products"], "product")
++            for _nu in (_sub_name_unknown + _prod_name_unknown):
++                _note = f"{step_id}: chemical original name unknown; display identifier = source SMILES (original name=null preserved in sealed S1, not fabricated)."
++                if _note not in uncertainties:
++                    uncertainties.append(_note)
+         else:
+             substrates, products = _split_reaction_smiles(raw_step.get("reaction_smiles") or "")
+ 
+@@ -542,11 +596,15 @@ def export_route_steps_to_answer_v2(
+             }
+ 
+         # 微生物与性状（D3b / D4）
++        # R2 §3: the step's displayed microorganism must be the SELECTED enzyme's own source.
++        # A host aggregated from OTHER top-5 candidate enzymes is candidate evidence only;
++        # it must NOT be silently assigned to an unmapped selected top1 enzyme.
+         org_meta = None
+-        if rt_id and rt_id in profile_by_task:
+-            org_meta = profile_by_task[rt_id]
+-        elif enz_uid and enz_uid in profile_by_uid:
++        if enz_uid and enz_uid in profile_by_uid:
+             org_meta = profile_by_uid[enz_uid]
++        candidate_host_from_other_enzyme = (
++            org_meta is None and enz_uid is not None and rt_id and rt_id in profile_by_task
++        )
+ 
+         microbe_out = None
+         trait_evid = None
+@@ -588,13 +646,23 @@ def export_route_steps_to_answer_v2(
+                 f"{step_id}: no resolved host/trait mapping available "
+                 f"(enzyme={'present' if enz_out else 'empty_pool'})."
+             )
++            if candidate_host_from_other_enzyme:
++                cand = profile_by_task[rt_id]["profile"]
++                gap_note += (
++                    f" Selected enzyme {enz_uid} is unmapped in C8 authority UID CSV; candidate host "
++                    f"{cand.get('organism_name')} (profile {cand.get('organism_profile_id')}) arises from OTHER "
++                    f"top-5 candidate enzyme(s), NOT assigned to the selected enzyme; see organism_profiles/evidence_registry."
++                )
+             step_uncertainty = f"{step_uncertainty}; {gap_note}" if step_uncertainty else gap_note
+ 
+         steps_out.append({
+             "step_id": step_id,
+             "order": order,
+             "branch_id": raw_step.get("branch_id"),
+-            "predecessor_step_ids": list(raw_step.get("predecessor_step_ids") or ([] if idx == 1 else [f"S{idx - 1}"])),
++            "predecessor_step_ids": (
++                list(raw_step["predecessor_step_ids"]) if "predecessor_step_ids" in raw_step
++                else ([] if idx == 1 else [steps_out[idx - 2]["step_id"]])
++            ),
+             "substrates": substrates,
+             "products": products,
+             "reaction_type": raw_step.get("reaction_type"),
+diff --git a/src/tools/trait_query.py b/src/tools/trait_query.py
+index 5a5f200..445e8a5 100644
+--- a/src/tools/trait_query.py
++++ b/src/tools/trait_query.py
+@@ -59,6 +59,39 @@ class C8AssetError(RuntimeError):
+     """C8-1 / UID CSV 资产身份或完整性失败（fail-closed）。"""
+ 
+ 
++class C8AssetGap(C8AssetError):
++    """R2 typed in-scope asset gap (NOT out-of-scope, NOT a fabricated observation).
++
++    Raised when a retained (keep=true per actual CSV contract) source_signature lacks
++    C8 lookup evidence. Carries gap_type / signature / missing_traits / keep_raw so the
++    isolated invocation layer can record an explicit ASSET_GAP ledger without fabricating
++    observed/predicted values and without interrupting other UIDs.
++    """
++    def __init__(self, message, *, gap_type, signature="", missing_traits=None, keep_raw=""):
++        super().__init__(message)
++        self.gap_type = gap_type
++        self.signature = signature
++        self.missing_traits = missing_traits or []
++        self.keep_raw = keep_raw
++
++
++# Actual frozen release CSV contract: keep_bacteria_fungi_archaea is the numeric string "1"
++# for ALL 168335 rows (independently reverified). "1" means retained/true.
++# Unknown encodings must NOT default to out-of-scope.
++_KEEP_TRUE_ENCODINGS = {"1", "true", "yes", "t", "y"}
++_KEEP_FALSE_ENCODINGS = {"0", "false", "no", "f", "n"}
++
++
++def _parse_keep_flag(value):
++    """Contract-based boolean parse. Returns True/False/None(unknown). Never defaults unknown to False."""
++    s = ("" if value is None else str(value)).strip().lower()
++    if s in _KEEP_TRUE_ENCODINGS:
++        return True
++    if s in _KEEP_FALSE_ENCODINGS:
++        return False
++    return None
++
++
+ def _sha256_file(path: Path) -> str:
+     h = hashlib.sha256()
+     with open(path, "rb") as f:
+@@ -206,6 +239,7 @@ class C8TraitAdapter:
+         annotations: List[HostTraitAnnotation] = []
+         not_mapped: List[str] = []
+         mult_source_uids: List[str] = []
++        asset_gap_ledger: List[dict] = []
+         for uid in seen_uids:
+             rows = self._uid_rows.get(uid, [])
+             if not rows:
+@@ -215,7 +249,20 @@ class C8TraitAdapter:
+             if len(rows) > 1:
+                 mult_source_uids.append(uid)
+             for row in rows:
+-                annotations.append(self._annotate_one(uid, row, uid_to_hosts.get(uid, [])))
++                try:
++                    annotations.append(self._annotate_one(uid, row, uid_to_hosts.get(uid, [])))
++                except C8AssetGap as gap:
++                    # R2 isolated invocation layer: explicit typed gap ledger; no fabricated
++                    # observed/predicted; other UIDs/rows continue. Normal hits unchanged.
++                    asset_gap_ledger.append({
++                        "enzyme_uid": uid,
++                        "source_signature": gap.signature,
++                        "gap_type": gap.gap_type,
++                        "missing_traits": gap.missing_traits,
++                        "keep_raw": gap.keep_raw,
++                        "resolution": "UNRESOLVED_ASSET_GAP",
++                        "note": "in-scope retained source lacks C8 lookup evidence; explicit gap, not out-of-scope, not fabricated",
++                    })
+         evidence_meta = {
+             "unique_enzyme_uids": len(seen_uids),
+             "mapped_uids": len(seen_uids) - len(not_mapped),
+@@ -228,11 +275,26 @@ class C8TraitAdapter:
+                 "uid_map_sha256": self.uid_map_sha,
+                 "lookup_index_sha256": self.lookup_root_sha,
+             },
++            "asset_gap_ledger": asset_gap_ledger,
+         }
+         return annotations, evidence_meta
+ 
+     def _annotate_one(self, uid: str, row: dict, hosts: List[dict]) -> HostTraitAnnotation:
+         sig = (row.get("source_signature") or "").strip()
++        # R2: missing lookup evidence is a typed in-scope ASSET_GAP, never silently out-of-scope.
++        missing_tids = [tid for tid in F_TRAITS if (sig, tid) not in self.lookup_index]
++        if missing_tids:
++            keep_raw = (row.get("keep_bacteria_fungi_archaea") or "")
++            keep = _parse_keep_flag(keep_raw)
++            if keep is True:
++                gt = "IN_SCOPE_ASSET_GAP"
++            elif keep is None:
++                gt = "UNKNOWN_KEEP_ENCODING"
++            else:
++                gt = "OUT_OF_SCOPE_KEEP_FALSE"
++            raise C8AssetGap(
++                f"lookup missing ({sig[:40]}, {missing_tids[0]}) keep_raw={keep_raw!r} gap_type={gt}",
++                gap_type=gt, signature=sig, missing_traits=missing_tids, keep_raw=str(keep_raw))
+         strain = (row.get("strain_name") or "").strip() or (row.get("proteome_strain_name") or "").strip() or None
+         taxid_raw = (row.get("TaxID") or "").strip()
+         taxid: Optional[int] = None
+@@ -295,6 +357,13 @@ class C8TraitAdapter:
+                 evidence_class = "MISSING"
+                 value = None
+                 warning_list.append("observed_available_flag_set_but_no_parseable_content")
++            elif _all_metadata_labels(parsed):
++                # S2FULL: field names only (e.g. "temperature growth; temperature maximum"),
++                # no numeric/semantic value -> metadata_label_only, NOT a measured observation.
++                evidence_class = "METADATA_LABEL_ONLY"
++                value = None
++                warning_list.append("metadata_label_only")
++                warning_list.append("metadata_labels:" + "; ".join(parsed))
+             else:
+                 evidence_class = "OBSERVED"
+                 value = parsed
+@@ -329,6 +398,31 @@ def _conservative_structured_value(matched: str):
+     return list(dict.fromkeys(parts))
+ 
+ 
++# S2FULL (黄老师 12-14): a matched token that is ONLY a measurement field name
++# (e.g. "temperature growth", "temperature maximum") with no numeric value and no
++# categorical semantic value is a metadata label, NOT a measured observation.
++import re as _re
++_METADATA_LABEL_RE = _re.compile(
++    r"^[A-Za-z][A-Za-z0-9 _/()-]*\b(growth|maximum|minimum|optimum|range|tolerance|requirement|need|preference)\b$",
++    _re.IGNORECASE)
++
++
++def _is_metadata_label_token(token: str) -> bool:
++    t = (token or "").strip()
++    if not t:
++        return False
++    if any(ch.isdigit() for ch in t):
++        return False  # has a numeric value -> not label-only
++    # recognized categorical semantic values are real observations, not labels
++    if _re.search(r"\b(aerobic|anaerobic|facultative|mesophil\w*|thermophil\w*|psychrophil\w*|halophil\w*|halotolerant|motile|non-?motile|gram-?\w+|spore|rod|coccus|filament)\b", t, _re.IGNORECASE):
++        return False
++    return bool(_METADATA_LABEL_RE.match(t))
++
++
++def _all_metadata_labels(parsed) -> bool:
++    return bool(parsed) and all(_is_metadata_label_token(p) for p in parsed)
++
++
+ def _unresolved_annotation(uid: str) -> HostTraitAnnotation:
+     traits = {}
+     for tid in F_TRAITS:
+diff --git a/src/utils/answer_semantic_gates.py b/src/utils/answer_semantic_gates.py
+new file mode 100755
+index 0000000..10816c1
+--- /dev/null
++++ b/src/utils/answer_semantic_gates.py
+@@ -0,0 +1,134 @@
++# src/utils/answer_semantic_gates.py
++# R2 §2/§3: semantic gates BEYOND the official Draft-07 structural schema.
++# Schema passing != relationships closed. These checks verify reference closure,
++# acyclicity, parent-child fidelity to the sealed source, branch preservation,
++# and selected-enzyme/host association. Deterministic, zero network/LLM.
++from __future__ import annotations
++from typing import Any, Dict, List, Optional, Sequence
++
++
++def _topo_acyclic(step_ids: List[str], pred_map: Dict[str, List[str]]) -> bool:
++    indeg = {s: 0 for s in step_ids}
++    children: Dict[str, List[str]] = {s: [] for s in step_ids}
++    for s in step_ids:
++        for p in pred_map.get(s, []):
++            if p in indeg:
++                indeg[s] += 1
++                children[p].append(s)
++    queue = [s for s in step_ids if indeg[s] == 0]
++    seen = 0
++    while queue:
++        n = queue.pop()
++        seen += 1
++        for c in children[n]:
++            indeg[c] -= 1
++            if indeg[c] == 0:
++                queue.append(c)
++    return seen == len(step_ids)
++
++
++def validate_answer_semantics(
++    payload: Dict[str, Any],
++    *,
++    source_steps: Optional[Sequence[Dict[str, Any]]] = None,
++    selected_enzyme_mapped: Optional[Dict[str, bool]] = None,
++) -> List[str]:
++    """Return list of semantic problems (empty = closed).
++
++    source_steps: sealed S1 original steps (step_id/predecessor_step_ids) to verify
++      parent-child fidelity and branch preservation (RT identity preserved).
++    selected_enzyme_mapped: step_id -> whether the step's SELECTED (top1) enzyme maps
++      in the C8 authority UID CSV. If provided, a non-null microorganism on a step whose
++      selected enzyme is unmapped is a misattribution problem.
++    """
++    problems: List[str] = []
++    steps = payload.get("steps") or []
++    step_ids = [s.get("step_id") for s in steps]
++    sid_set = set(step_ids)
++    if len(sid_set) != len(step_ids):
++        problems.append("duplicate step_id in output")
++
++    # 1. predecessor reference closure + no fabricated predecessors
++    pred_map: Dict[str, List[str]] = {}
++    for s in steps:
++        sid = s.get("step_id")
++        preds = s.get("predecessor_step_ids")
++        if preds is None:
++            problems.append(f"{sid}: predecessor_step_ids missing (must be explicit list, possibly empty)")
++            preds = []
++        pred_map[sid] = list(preds)
++        for p in preds:
++            if p not in sid_set:
++                problems.append(f"{sid}: dangling predecessor {p} not in output step_id set")
++
++    # 2. acyclicity
++    if not _topo_acyclic(step_ids, pred_map):
++        problems.append("predecessor graph has a cycle (not a DAG)")
++
++    # 3. evidence reference closure
++    registry = payload.get("evidence_registry") or []
++    evid_ids = {e.get("evidence_id") for e in registry}
++    for s in steps:
++        sid = s.get("step_id")
++        for field in ("reaction_evidence_id", "trait_evidence_id"):
++            v = s.get(field)
++            if v is not None and v not in evid_ids:
++                problems.append(f"{sid}: {field}={v} not in evidence_registry")
++        enz = s.get("enzyme") or {}
++        if enz.get("evidence_id") is not None and enz["evidence_id"] not in evid_ids:
++            problems.append(f"{sid}: enzyme.evidence_id={enz['evidence_id']} not in evidence_registry")
++        mic = s.get("microorganism") or {}
++        if mic.get("evidence_id") is not None and mic["evidence_id"] not in evid_ids:
++            problems.append(f"{sid}: microorganism.evidence_id={mic['evidence_id']} not in evidence_registry")
++
++    # 4. organism_profile reference closure
++    profiles = payload.get("organism_profiles") or []
++    prof_ids = {p.get("organism_profile_id") for p in profiles}
++    for s in steps:
++        mic = s.get("microorganism") or {}
++        pid = mic.get("organism_profile_id")
++        if pid is not None and pid not in prof_ids:
++            problems.append(f"{s.get('step_id')}: microorganism.organism_profile_id={pid} not in organism_profiles")
++    cp = payload.get("complete_pathway_organism_profile_id")
++    if cp is not None and cp not in prof_ids:
++        problems.append(f"complete_pathway_organism_profile_id={cp} not in organism_profiles")
++
++    # 5. parent-child fidelity + branch preservation vs sealed source (RT identity)
++    if source_steps is not None:
++        src_by_id = {s.get("step_id"): s for s in source_steps}
++        # output step_id should preserve source RT identity (preferred) or be an explicit bijection
++        for s in steps:
++            sid = s.get("step_id")
++            src = src_by_id.get(sid)
++            if src is None:
++                problems.append(f"{sid}: output step_id not found in sealed source (identity not preserved; bijection required)")
++                continue
++            src_preds = src.get("predecessor_step_ids")
++            out_preds = s.get("predecessor_step_ids")
++            if src_preds is not None and list(src_preds) != list(out_preds or []):
++                problems.append(f"{sid}: predecessor set differs from sealed source {list(src_preds)} vs {list(out_preds or [])} (branch flattened or fabricated)")
++        # source steps missing from output (dropped branch)
++        out_ids = sid_set
++        for src in source_steps:
++            if src.get("step_id") not in out_ids:
++                problems.append(f"source step {src.get('step_id')} dropped from output (branch/step loss)")
++
++    # 5b. metadata_label_only must not be presented as a measured value
++    for p in profiles:
++        for key, fact in (p.get("traits") or {}).items():
++            rt = (fact.get("raw_text") or "")
++            if "metadata_label_only" in rt:
++                if fact.get("value") is not None:
++                    problems.append(f"{p.get('organism_profile_id')} {key}: metadata_label_only but value not null (misreported as measured)")
++                if fact.get("confidence") != "unknown":
++                    problems.append(f"{p.get('organism_profile_id')} {key}: metadata_label_only confidence must be unknown")
++
++    # 6. selected-enzyme / host association
++    if selected_enzyme_mapped is not None:
++        for s in steps:
++            sid = s.get("step_id")
++            mic = s.get("microorganism")
++            mapped = selected_enzyme_mapped.get(sid)
++            if mic is not None and mapped is False:
++                problems.append(f"{sid}: microorganism displayed but SELECTED enzyme is unmapped in C8 UID CSV (host misattribution from other candidate enzyme)")
++    return problems
+\ No newline at end of file
+diff --git a/src/utils/route_step_organism_aggregator.py b/src/utils/route_step_organism_aggregator.py
+index 1525e99..84996a2 100644
+--- a/src/utils/route_step_organism_aggregator.py
++++ b/src/utils/route_step_organism_aggregator.py
+@@ -103,6 +103,8 @@ def _merge_trait_slot_final(slot: List[TraitEvidence], bucket: "_AggBucket") ->
+     identity = [e for e in slot if e.trait_evidence_class == "IDENTITY_ONLY"]
+     missing = [e for e in slot if e.trait_evidence_class == "MISSING"]
+     conflicts = [e for e in slot if e.trait_evidence_class == "CONFLICT"]
++    # S2FULL: field-name-only evidence (no measured value); observed always wins over it.
++    label_only = [e for e in slot if e.trait_evidence_class == "METADATA_LABEL_ONLY"]
+ 
+     if bucket.is_fungi:
+         # 严格 fail-closed：任何非 IDENTITY_ONLY 输入立即抛错（不得 warning 后继续）
+@@ -134,7 +136,7 @@ def _merge_trait_slot_final(slot: List[TraitEvidence], bucket: "_AggBucket") ->
+ 
+     # non-fungi with IDENTITY_ONLY mixed in -> conservative fixed choice: fail-closed
+     # (alternative CONFLICT+warning rejected in favour of the more conservative deterministic gate)
+-    if identity and (observed or predicted or missing or conflicts):
++    if identity and (observed or predicted or missing or conflicts or label_only):
+         raise RouteAggregationError(f"{tid}:IDENTITY_ONLY mixed with non-identity evidence in non-fungal bucket (fail-closed)")
+ 
+     unique_obs: Dict[str, Tuple[TraitEvidence, List[str]]] = {}
+@@ -223,6 +225,25 @@ def _merge_trait_slot_final(slot: List[TraitEvidence], bucket: "_AggBucket") ->
+         first.trait_warning = unique_warn
+         return first, warnings
+ 
++    if label_only:
++        # S2FULL: no observed/predicted/conflict value here; field-name-only clue.
++        # Stable representative (null value), merge provenance + metadata_labels warnings.
++        # Takes precedence over MISSING (a clue exists, just not a measured value).
++        lo_sorted = sorted(label_only, key=lambda e: e.model_dump_json())
++        merged_prov = []
++        merged_warn: List[str] = []
++        for e in lo_sorted:
++            merged_prov.append(e.source_record_id or "unknown")
++            merged_warn.extend(e.trait_warning or [])
++        merged_prov = list(dict.fromkeys(merged_prov))
++        merged_warn = list(dict.fromkeys(merged_warn))
++        out = lo_sorted[0].model_copy(deep=True)
++        out.trait_evidence_class = "METADATA_LABEL_ONLY"
++        out.trait_value = None
++        out.source_record_id = "|".join(merged_prov)
++        out.trait_warning = merged_warn
++        return out, warnings
++
+     if missing:
+         # 多个 MISSING：规范化完整对象 key 排序稳定代表；合并全部唯一 source_record_id/warnings
+         missing_sorted = sorted(missing, key=lambda e: e.model_dump_json())
+diff --git a/tests/unit/test_r2_revisions.py b/tests/unit/test_r2_revisions.py
+new file mode 100755
+index 0000000..0daf10e
+--- /dev/null
++++ b/tests/unit/test_r2_revisions.py
+@@ -0,0 +1,234 @@
++# R2 revision tests: §1 keep boolean + typed ASSET_GAP; §2 semantic gates; §3 enzyme-host; §5 empty-name.
++# Isolated, zero network/LLM. Mini fixtures clearly synthetic; real-release reads separate.
++import csv
++import json
++from pathlib import Path
++
++import pytest
++
++from src.tools.trait_query import (
++    C8TraitAdapter, C8AssetError, C8AssetGap, F_TRAITS, EXPECTED_UID_HEADER,
++    _parse_keep_flag, validate_annotation_semantics,
++)
++from src.tools.answer_v2_exporter import (
++    export_route_steps_to_answer_v2, validate_answer_v2, _display_name_compat,
++)
++from src.utils.route_step_organism_aggregator import aggregate_route
++from src.utils.answer_semantic_gates import validate_answer_semantics
++from src.schemas.evidence import RouteAggregationInput, RouteStepHostAnnotation
++
++
++def _mini_assets(tmp_path, *, keep="1", sig="taxid:303|Pseudomonas putida|S16"):
++    """Complete lookup for P12345 (normal hit). Lookup internally F1-F15 complete (passes _load)."""
++    ld = tmp_path / "lookup"; ld.mkdir()
++    um = tmp_path / "uid.csv"
++    with open(um, "w", newline="", encoding="utf-8") as f:
++        w = csv.DictWriter(f, fieldnames=EXPECTED_UID_HEADER); w.writeheader()
++        row = {c: "" for c in EXPECTED_UID_HEADER}
++        row.update({"UniprotID": "P12345", "TaxID": "303", "organism_name": "Pseudomonas putida",
++                    "strain_name": "S16", "source_signature": sig, "taxonomy_group": "bacteria",
++                    "reviewed": "true", "keep_bacteria_fungi_archaea": keep})
++        w.writerow(row)
++    with open(ld / "C8_METATRAITS_LOOKUP_INDEX.jsonl", "w", encoding="utf-8") as f:
++        for tid in F_TRAITS:
++            f.write(json.dumps({"source_signature": sig, "trait_id": tid, "taxonomy_group": "bacteria",
++                                "observed_available": True, "matched_observed_examples": "obligate aerobe",
++                                "source_type_preview": "MetaTraits",
++                                "predicted_soft_fill_candidate_available": False}) + "\n")
++    return ld, um
++
++
++def _add_gap_uid(ld, um, *, keep, uid="P_GAP", sig="taxid:999|Gap organism|X"):
++    """Add a retained UID whose signature is ABSENT from lookup (the real release gap scenario:
++    signature in UID map but no C8 lookup evidence). keep encoding varied."""
++    with open(um, "a", newline="", encoding="utf-8") as f:
++        w = csv.DictWriter(f, fieldnames=EXPECTED_UID_HEADER)
++        row = {c: "" for c in EXPECTED_UID_HEADER}
++        row.update({"UniprotID": uid, "TaxID": "999", "organism_name": "Gap organism",
++                    "strain_name": "X", "source_signature": sig, "taxonomy_group": "bacteria",
++                    "reviewed": "true", "keep_bacteria_fungi_archaea": keep})
++        w.writerow(row)
++
++
++# ---------- §1 boolean contract ----------
++def test_parse_keep_numeric_string_1_is_true():
++    assert _parse_keep_flag("1") is True
++
++def test_parse_keep_true_yes_supported():
++    assert _parse_keep_flag("true") is True
++    assert _parse_keep_flag("yes") is True
++
++def test_parse_keep_unknown_not_default_false():
++    assert _parse_keep_flag("2") is None
++    assert _parse_keep_flag("") is None
++    assert _parse_keep_flag("maybe") is None
++
++def test_parse_keep_false_encodings():
++    assert _parse_keep_flag("0") is False
++    assert _parse_keep_flag("false") is False
++
++
++# ---------- §1 typed ASSET_GAP (in-scope, NOT out-of-scope success) ----------
++def test_keep1_missing_lookup_is_typed_in_scope_gap(tmp_path):
++    # real release scenario: retained UID (keep="1") whose signature has NO lookup evidence (all F1-F15 missing)
++    ld, um = _mini_assets(tmp_path, keep="1")
++    _add_gap_uid(ld, um, keep="1")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, meta = ad.annotate_uids(["P_GAP"])
++    assert anns == []  # no fabricated annotation for the gap UID
++    ledger = meta["asset_gap_ledger"]
++    assert len(ledger) == 1
++    assert ledger[0]["gap_type"] == "IN_SCOPE_ASSET_GAP"
++    assert ledger[0]["keep_raw"] == "1"
++    assert set(ledger[0]["missing_traits"]) == set(F_TRAITS)  # F1 included
++    assert ledger[0]["resolution"] == "UNRESOLVED_ASSET_GAP"
++
++def test_keep_true_missing_lookup_is_typed_gap(tmp_path):
++    ld, um = _mini_assets(tmp_path, keep="1")
++    _add_gap_uid(ld, um, keep="true")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, meta = ad.annotate_uids(["P_GAP"])
++    assert meta["asset_gap_ledger"][0]["gap_type"] == "IN_SCOPE_ASSET_GAP"
++    assert meta["asset_gap_ledger"][0]["keep_raw"] == "true"
++
++def test_partial_f2_f15_missing_integrity_gate_rejects(tmp_path):
++    # A lookup signature with PARTIAL F1-F15 violates the frozen completeness gate -> _load must REJECT (typed),
++    # not silently accept. This is the real integrity gate correctly rejecting incomplete lookup evidence.
++    ld, um = _mini_assets(tmp_path, keep="1")
++    sig = "taxid:303|Pseudomonas putida|S16"
++    # rewrite lookup dropping F2,F3 for the covered signature
++    with open(ld / "C8_METATRAITS_LOOKUP_INDEX.jsonl", "w", encoding="utf-8") as f:
++        for tid in F_TRAITS:
++            if tid in ("F2", "F3"):
++                continue
++            f.write(json.dumps({"source_signature": sig, "trait_id": tid, "taxonomy_group": "bacteria",
++                                "observed_available": True, "matched_observed_examples": "obligate aerobe",
++                                "source_type_preview": "MetaTraits", "predicted_soft_fill_candidate_available": False}) + "\n")
++    with pytest.raises(C8AssetError, match="trait set"):
++        C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++
++def test_unknown_keep_encoding_not_outside(tmp_path):
++    ld, um = _mini_assets(tmp_path, keep="1")
++    _add_gap_uid(ld, um, keep="2")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, meta = ad.annotate_uids(["P_GAP"])
++    g = meta["asset_gap_ledger"][0]
++    assert g["gap_type"] == "UNKNOWN_KEEP_ENCODING"  # NOT out-of-scope success
++    assert g["keep_raw"] == "2"
++
++def test_gap_does_not_interrupt_other_uids(tmp_path):
++    ld, um = _mini_assets(tmp_path, keep="1")  # P12345 fully covered
++    _add_gap_uid(ld, um, keep="1")              # P_GAP signature absent from lookup
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, meta = ad.annotate_uids(["P_GAP", "P12345"])
++    assert len(meta["asset_gap_ledger"]) == 1          # gap UID recorded
++    assert any(a.enzyme_uid == "P12345" for a in anns)  # other UID still annotated
++    assert validate_annotation_semantics(next(a for a in anns if a.enzyme_uid == "P12345")) == []
++
++def test_normal_hit_and_frozen_values_unchanged(tmp_path):
++    ld, um = _mini_assets(tmp_path, keep="1")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, meta = ad.annotate_uids(["P12345"])
++    assert meta["asset_gap_ledger"] == []
++    assert len(anns) == 1
++    assert anns[0].host_resolution == "EXACT_STRAIN"
++    assert anns[0].traits["F1"].trait_evidence_class == "OBSERVED"
++    assert validate_annotation_semantics(anns[0]) == []
++
++
++# ---------- §5 empty-name display compatibility ----------
++def test_display_name_null_with_smiles_uses_smiles():
++    out, unknown = _display_name_compat([{"name": None, "smiles": "CCO", "role": "main"}], "substrate")
++    assert out[0]["name"] == "CCO"
++    assert unknown == ["CCO"]
++
++def test_display_name_no_name_no_smiles_typed_unknown():
++    out, unknown = _display_name_compat([{"name": None, "smiles": None, "role": "main"}], "product")
++    assert out[0]["name"] == "unknown_product"
++    assert unknown == ["<no_name_no_smiles>"]
++
++def test_display_name_preserves_existing_name():
++    out, unknown = _display_name_compat([{"name": "Ethanol", "smiles": "CCO", "role": "main"}], "substrate")
++    assert out[0]["name"] == "Ethanol"
++    assert unknown == []
++
++
++# ---------- §2/§3 semantic gates + enzyme-host on a real-shaped route ----------
++def _route_payload(tmp_path, *, top1_mapped):
++    ld, um = _mini_assets(tmp_path, keep="1")
++    # selected enzyme P12345 mapped; alternative host enzyme P00002 (fungi) added
++    sig_fun = "taxid:5306|Phanerochaete chrysosporium"
++    with open(um, "a", newline="", encoding="utf-8") as f:
++        w = csv.DictWriter(f, fieldnames=EXPECTED_UID_HEADER)
++        row = {c: "" for c in EXPECTED_UID_HEADER}
++        row.update({"UniprotID": "P00002", "TaxID": "5306", "organism_name": "Phanerochaete chrysosporium",
++                    "source_signature": sig_fun, "taxonomy_group": "target_fungi",
++                    "reviewed": "true", "keep_bacteria_fungi_archaea": "1"})
++        w.writerow(row)
++    with open(ld / "C8_METATRAITS_LOOKUP_INDEX.jsonl", "a", encoding="utf-8") as f:
++        for tid in F_TRAITS:
++            f.write(json.dumps({"source_signature": sig_fun, "trait_id": tid, "taxonomy_group": "target_fungi",
++                                "observed_available": False, "matched_observed_examples": "",
++                                "source_type_preview": "MetaTraits", "predicted_soft_fill_candidate_available": False}) + "\n")
++    # construct adapter AFTER fixture complete (_load snapshots assets at construction)
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    selected = "P12345" if top1_mapped else "Q9AXH9"  # Q9AXH9 absent -> unmapped
++    anns, meta = ad.annotate_uids([selected, "P00002"])
++    by_uid = {a.enzyme_uid: a for a in anns}
++    rt1, rt2 = "RT-step000000000001", "RT-step000000000002"
++    step_anns = []
++    for rank, uid in enumerate([selected, "P00002"], 1):
++        for a in ([by_uid[uid]] if uid in by_uid else []):
++            step_anns.append(RouteStepHostAnnotation(
++                reaction_task_id=rt1, enzyme_uid=uid, enzyme_rank=rank,
++                source_signature=a.source_signature, host_taxid=a.host_taxid, host_name=a.host_name,
++                host_strain=a.host_strain, host_resolution=a.host_resolution,
++                host_taxonomy_group=a.host_taxonomy_group, host_evidence_sources=a.host_evidence_sources, traits=a.traits))
++    agg = aggregate_route(RouteAggregationInput(route_id="R-TEST", ordered_reaction_task_ids=[rt1, rt2], step_host_annotations=step_anns))
++    steps = [
++        {"step_id": rt1, "order": 1, "reaction_task_id": rt1, "predecessor_step_ids": [],
++         "reaction_smiles": "CCO>>CC=O", "enzyme": {"name": f"UniProt:{selected}", "uid": selected, "rank": 1, "score": 0.9}},
++        {"step_id": rt2, "order": 2, "reaction_task_id": rt2, "predecessor_step_ids": [rt1],
++         "reaction_smiles": "CC=O>>CC(=O)O", "enzyme": None},
++    ]
++    payload = export_route_steps_to_answer_v2(
++        case_id="BIOPATH150_001", pollutant_name_zh="测试", pollutant_name_en="Test",
++        steps_input=steps, route_aggregation=agg, host_trait_annotations=anns, model_version="R2_TEST")
++    return payload, steps, selected
++
++
++def test_semantic_gates_closed_when_rt_preserved(tmp_path):
++    payload, steps, selected = _route_payload(tmp_path, top1_mapped=True)
++    assert validate_answer_v2(payload) == []
++    probs = validate_answer_semantics(payload, source_steps=steps, selected_enzyme_mapped={steps[0]["step_id"]: True, steps[1]["step_id"]: True})
++    assert probs == [], probs
++
++def test_top1_unmapped_microorganism_null_not_top5_host(tmp_path):
++    payload, steps, selected = _route_payload(tmp_path, top1_mapped=False)
++    s1 = payload["steps"][0]
++    assert s1["enzyme"]["gene_or_protein"] == "Q9AXH9"
++    assert s1["microorganism"] is None  # NOT assigned the fungi host from rank2 P00002
++    assert any("unmapped" in (s1.get("uncertainty") or "") for _ in [0])
++    # candidate fungi host still present in organism_profiles as candidate evidence
++    assert any("Phanerochaete" in p["organism_name"] for p in payload["organism_profiles"])
++    probs = validate_answer_semantics(payload, source_steps=steps, selected_enzyme_mapped={steps[0]["step_id"]: False, steps[1]["step_id"]: True})
++    assert probs == [], probs
++
++def test_semantic_gate_catches_dangling_predecessor(tmp_path):
++    payload, steps, selected = _route_payload(tmp_path, top1_mapped=True)
++    payload["steps"][1]["predecessor_step_ids"] = ["RT-nonexistent"]
++    probs = validate_answer_semantics(payload, source_steps=steps)
++    assert any("dangling predecessor" in p for p in probs)
++
++def test_semantic_gate_catches_misattribution(tmp_path):
++    payload, steps, selected = _route_payload(tmp_path, top1_mapped=True)
++    # force a microorganism onto a step whose selected enzyme is unmapped
++    payload["steps"][0]["microorganism"] = {"organism_name": "X", "strain": None, "ncbi_taxid": 1,
++                                            "organism_profile_id": payload["organism_profiles"][0]["organism_profile_id"],
++                                            "confidence": "low", "evidence_id": payload["evidence_registry"][0]["evidence_id"]}
++    probs = validate_answer_semantics(payload, source_steps=steps, selected_enzyme_mapped={steps[0]["step_id"]: False, steps[1]["step_id"]: True})
++    assert any("misattribution" in p for p in probs)
++
++def test_explicit_empty_predecessor_not_fabricated(tmp_path):
++    payload, steps, selected = _route_payload(tmp_path, top1_mapped=True)
++    assert payload["steps"][0]["predecessor_step_ids"] == []  # first step explicit empty preserved
+\ No newline at end of file
+diff --git a/tests/unit/test_s2full_metadata_label_only.py b/tests/unit/test_s2full_metadata_label_only.py
+new file mode 100755
+index 0000000..f49fd77
+--- /dev/null
++++ b/tests/unit/test_s2full_metadata_label_only.py
+@@ -0,0 +1,123 @@
++# S2FULL tests: metadata_label_only (field-name-only traits) positive/negative + export consistency.
++import csv, json
++from pathlib import Path
++import pytest
++from src.tools.trait_query import (
++    C8TraitAdapter, F_TRAITS, EXPECTED_UID_HEADER,
++    _is_metadata_label_token, _all_metadata_labels, validate_annotation_semantics,
++)
++from src.tools.answer_v2_exporter import export_route_steps_to_answer_v2, validate_answer_v2
++from src.utils.answer_semantic_gates import validate_answer_semantics
++
++
++def _assets(tmp_path, f2_examples, f2_observed=True):
++    ld = tmp_path / "lookup"; ld.mkdir(); um = tmp_path / "uid.csv"
++    sig = "taxid:303|organism:pseudomonas putida"
++    with open(um, "w", newline="", encoding="utf-8") as f:
++        w = csv.DictWriter(f, fieldnames=EXPECTED_UID_HEADER); w.writeheader()
++        r = {c: "" for c in EXPECTED_UID_HEADER}
++        r.update({"UniprotID": "P12345", "TaxID": "303", "organism_name": "Pseudomonas putida",
++                  "source_signature": sig, "taxonomy_group": "target_bacteria", "reviewed": "true",
++                  "keep_bacteria_fungi_archaea": "1"})
++        w.writerow(r)
++    with open(ld / "C8_METATRAITS_LOOKUP_INDEX.jsonl", "w", encoding="utf-8") as f:
++        for tid in F_TRAITS:
++            obs = f2_observed if tid == "F2" else True
++            ex = f2_examples if tid == "F2" else "obligate aerobe"
++            f.write(json.dumps({"source_signature": sig, "trait_id": tid, "taxonomy_group": "target_bacteria",
++                                "observed_available": obs, "matched_observed_examples": ex,
++                                "source_type_preview": "MetaTraits", "predicted_soft_fill_candidate_available": False}) + "\n")
++    return ld, um
++
++
++# token-level detection
++def test_label_tokens_detected():
++    assert _is_metadata_label_token("temperature growth") is True
++    assert _is_metadata_label_token("temperature maximum") is True
++    assert _is_metadata_label_token("temperature minimum") is True
++    assert _all_metadata_labels(["temperature growth", "temperature maximum"]) is True
++
++def test_numeric_not_label():
++    assert _is_metadata_label_token("optimum: 30 C") is False
++    assert _is_metadata_label_token("30") is False
++    assert _all_metadata_labels(["temperature growth", "optimum: 30 C"]) is False
++
++def test_categorical_semantic_not_label():
++    assert _is_metadata_label_token("mesophilic") is False
++    assert _is_metadata_label_token("aerobic") is False
++    assert _is_metadata_label_token("Gram-negative") is False
++
++
++def test_label_only_trait_classified_metadata_label_only(tmp_path):
++    ld, um = _assets(tmp_path, "temperature growth; temperature maximum")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, _ = ad.annotate_uids(["P12345"])
++    f2 = anns[0].traits["F2"]
++    assert f2.trait_evidence_class == "METADATA_LABEL_ONLY"
++    assert f2.trait_value is None
++    assert "metadata_label_only" in f2.trait_warning
++    assert validate_annotation_semantics(anns[0]) == []
++
++def test_numeric_temperature_stays_observed(tmp_path):
++    ld, um = _assets(tmp_path, "optimum: 30 C; min: 4 C; max: 40 C")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, _ = ad.annotate_uids(["P12345"])
++    f2 = anns[0].traits["F2"]
++    assert f2.trait_evidence_class == "OBSERVED"
++    assert f2.trait_value is not None
++
++def test_mixed_label_and_numeric_stays_observed(tmp_path):
++    ld, um = _assets(tmp_path, "temperature growth; optimum: 30 C")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, _ = ad.annotate_uids(["P12345"])
++    assert anns[0].traits["F2"].trait_evidence_class == "OBSERVED"
++
++
++def _export(tmp_path, f2_examples):
++    ld, um = _assets(tmp_path, f2_examples)
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, _ = ad.annotate_uids(["P12345"])
++    steps = [{"step_id": "RT-test000000000001", "order": 1, "reaction_task_id": "RT-test000000000001",
++              "predecessor_step_ids": [], "reaction_smiles": "CCO>>CC=O",
++              "enzyme": {"name": "UniProt:P12345", "uid": "P12345", "rank": 1, "score": 0.9}}]
++    return export_route_steps_to_answer_v2(case_id="BIOPATH150_001", pollutant_name_zh="测试",
++        pollutant_name_en="Test", steps_input=steps, host_trait_annotations=anns, model_version="S2FULL_TEST"), anns
++
++def test_export_label_only_null_unknown_marked_schema_valid(tmp_path):
++    payload, anns = _export(tmp_path, "temperature growth; temperature maximum")
++    assert validate_answer_v2(payload) == []
++    f2 = payload["organism_profiles"][0]["traits"]["F2_temperature"]
++    assert f2["value"] is None
++    assert f2["confidence"] == "unknown"
++    assert "metadata_label_only" in f2["raw_text"]
++    assert "NOT a measured value" in f2["raw_text"]
++    assert f2["evidence_id"] is not None
++    assert validate_answer_semantics(payload, source_steps=[{"step_id": "RT-test000000000001", "predecessor_step_ids": []}],
++                                     selected_enzyme_mapped={"RT-test000000000001": True}) == []
++
++def test_export_numeric_temperature_has_value(tmp_path):
++    payload, _ = _export(tmp_path, "optimum: 30 C; min: 4 C; max: 40 C")
++    assert validate_answer_v2(payload) == []
++    f2 = payload["organism_profiles"][0]["traits"]["F2_temperature"]
++    assert f2["value"]["optimum_c"] == 30.0
++    assert f2["confidence"] in ("medium", "high")
++
++def test_in_graph_node_label_only_consistent(tmp_path):
++    from src.state import EnzymeCrewState
++    from src.schemas.evidence import SubstrateInfo
++    from src.nodes.evidence_synthesis_node import evidence_synthesis_node
++    ld, um = _assets(tmp_path, "temperature growth; temperature maximum")
++    ad = C8TraitAdapter(str(ld), str(um), strict_sha_gate=False)
++    anns, _ = ad.annotate_uids(["P12345"])
++    steps = [{"step_id": "RT-test000000000001", "order": 1, "reaction_task_id": "RT-test000000000001",
++              "predecessor_step_ids": [], "reaction_smiles": "CCO>>CC=O",
++              "enzyme": {"name": "UniProt:P12345", "uid": "P12345", "rank": 1, "score": 0.9}}]
++    state = EnzymeCrewState(user_query="test", pipeline_mode="m5", case_id="BIOPATH150_001",
++        pollutant_name_zh="测试", pollutant_name_en="Test",
++        substrate_info=SubstrateInfo(substrate_smiles="CCO", substrate_name="Test", source="user_smiles", provenance="test"),
++        multistep_enriched_steps=steps, host_trait_annotations=anns, model_version="S2FULL_TEST")
++    out = evidence_synthesis_node(state)
++    v2 = out["answer_v2_payload"]
++    assert validate_answer_v2(v2) == []
++    f2 = v2["organism_profiles"][0]["traits"]["F2_temperature"]
++    assert f2["value"] is None and f2["confidence"] == "unknown" and "metadata_label_only" in f2["raw_text"]
+\ No newline at end of file
