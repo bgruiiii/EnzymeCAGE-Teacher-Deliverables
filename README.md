@@ -1,5 +1,9 @@
 # EnzymeCAGE Teacher Deliverables
 
+## 开放路线专家盲评（2026-12-17）
+
+[140 份答卷的双评、仲裁结果与程序评分对照](2026-12-17_OpenRoute_Likert_R23_Formal140/README.md)
+
 ## 酶与微生物线：师姐任务完整交付 — 2026-11-22
 
 - [统一入口：逐项反馈、原始数据、性状库、工具与验证](2026-11-22_Enzyme_Microbe_Paper_Data_Tools_Complete_Handoff/README.md)
