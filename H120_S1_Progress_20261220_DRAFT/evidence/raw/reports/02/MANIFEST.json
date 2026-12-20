@@ -1,0 +1,24 @@
+{
+ "schema": "S1_FOCUS_STOP_ANALYSIS_V1",
+ "window": "晨羽02",
+ "task": "WINDOW_PLAN 查停止原因",
+ "deliverable": "STOP_ANALYSIS.md",
+ "tables": "out/per_model_table.md",
+ "priority_cases": [
+  "106",
+  "055",
+  "034",
+  "016",
+  "017",
+  "044"
+ ],
+ "three_real_cases": [
+  "106 budget_exhausted deepest_leaf",
+  "034 branch-reached-target vs global-awaiting",
+  "055 II-misparse disables immediate-stop"
+ ],
+ "first_fix": "入口任务头 route_scope 直读解析（路线范围/氧条件标签直读 + 终点 trailing 罗马数字剥离）",
+ "constraints": "no rerun / no paid LLM / no GPU / no reference read / no source or search/terminal/budget change / write C/02/S1_FOCUS only",
+ "baseline": "call_check.tsv (238 requests audited by coordination, not re-audited)",
+ "files": 18
+}

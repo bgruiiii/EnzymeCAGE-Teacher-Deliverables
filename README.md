@@ -1,5 +1,13 @@
 # EnzymeCAGE Teacher Deliverables
 
+## H120 新版 S1 阶段报告（2026-12-20）
+
+- [主报告与三项请示](H120_S1_Progress_20261220_DRAFT/README.md)
+- [完整证据包 ZIP](H120_S1_Progress_20261220_DRAFT.zip) · [ZIP SHA256](H120_S1_Progress_20261220_DRAFT.zip.sha256)
+- [证据索引与离线复核方法](H120_S1_Progress_20261220_DRAFT/EVIDENCE.md)
+
+双后端12题的S1运行及部分下游结果，附238次请求记录与典型题原始账本。入口增强第二版与真实修复验证仍待补充，本次为阶段报告。
+
 ## 开放路线专家盲评（2026-12-17）
 
 [140 份答卷的双评、仲裁结果与程序评分对照](2026-12-17_OpenRoute_Likert_R23_Formal140/README.md)
