@@ -16,3 +16,5 @@ S2 含共享准备 09:48:20–10:01:24。6 步共 144 个不同候选，缺件 0
 
 
 [逐请求记录](requests.tsv) 已省略请求摘要与服务端标识。三份原始答卷按题号存放。
+
+原始答卷直达　[034](BIOPATH150_034/answer_v2.json) · [016](BIOPATH150_016/answer_v2.json) · [020](BIOPATH150_020/answer_v2.json) · [返回主报告](../README.md)
