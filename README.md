@@ -1,5 +1,12 @@
 # EnzymeCAGE Teacher Deliverables
 
+## H120 四阶段锁定结果与代表案例（2026-12-29）
+
+- [Fig.4 四阶段锁定结果](H120_Final_Locked/README.md) · [Fig.4 审阅 Excel](H120_Final_Locked/H120_Fig4_老师审阅版.xlsx)
+- [Fig.6 两道代表题与证据索引](Fig6_H120_Cases/README.md) · [Fig.6 作图 Excel](Fig6_H120_Cases/Fig6_cases.xlsx)
+
+Fig.4 并报 718 同题配对与 720 题位全分母，包含四阶段结果、停止分类及工程核验。Fig.6 展示两道封存代表题的主链、酶重排和宿主聚合记录。
+
 ## H120 六模型复验与计分裁定申请（2026-12-29）
 
 [查看报告与裁定申请](H120_20261229/README.md) · [六模型三轮同题评分 Excel](H120_20261229/H120_六模型三轮同题评分_20261229.xlsx)
