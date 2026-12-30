@@ -1,5 +1,11 @@
 # EnzymeCAGE Teacher Deliverables
 
+## Fig.5 六基模阵容对齐终表（2026-12-30）
+
+[在线阅读终表](2026-12-30_Fig5_Final/README.md) · [查看一页 PDF](2026-12-30_Fig5_Final/Fig5_Final.pdf) · [下载汇总 Excel](2026-12-30_Fig5_Final/Fig5_Summary.xlsx?raw=true)
+
+已补齐 Kimi-K3 的 20 份上游评分，完成 10 项分歧复核。报告并列展示七个系统的四维、下游三维和跨阶段六维参考成绩及各自有效卷数。
+
 ## H120 四阶段锁定结果与代表案例（2026-12-29）
 
 - [Fig.4 四阶段锁定结果](H120_Final_Locked/README.md) · [Fig.4 审阅 Excel](H120_Final_Locked/H120_Fig4_老师审阅版.xlsx)
